@@ -1,0 +1,72 @@
+---
+- name: Build NTBTECH Ubuntu 24.04 Cloud Template
+  hosts: all
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: Check template ID 9500
+      ansible.builtin.command:
+        argv:
+          - pvesh
+          - get
+          - /cluster/resources
+          - --type
+          - vm
+          - --output-format
+          - json
+      register: cluster_vms
+      changed_when: false
+
+    - name: Stop if template ID already exists
+      ansible.builtin.assert:
+        that:
+          - >-
+            9500 not in
+            (cluster_vms.stdout | from_json |
+            map(attribute='vmid') | map('int') | list)
+        fail_msg: "VM 9500 already exists. No changes made."
+
+    - name: Download Ubuntu 24.04 cloud image
+      ansible.builtin.get_url:
+        url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+        dest: /var/lib/vz/template/cache/noble-server-cloudimg-amd64.img
+        mode: "0644"
+
+    - name: Create Ubuntu template
+      ansible.builtin.shell: |
+        set -euo pipefail
+
+        VMID=9500
+        STORAGE=demo-zfs-a
+        IMAGE=/var/lib/vz/template/cache/noble-server-cloudimg-amd64.img
+
+        qm create "$VMID" \
+          --name ubuntu-2404-cloud-template \
+          --memory 2048 \
+          --cores 2 \
+          --ostype l26 \
+          --scsihw virtio-scsi-pci \
+          --net0 virtio,bridge=vmbr10 \
+          --serial0 socket \
+          --vga serial0
+
+        qm importdisk "$VMID" "$IMAGE" "$STORAGE"
+
+        DISK=$(qm config "$VMID" | awk '/^unused0:/ {print $2}')
+        test -n "$DISK"
+
+        qm set "$VMID" --scsi0 "$DISK"
+        qm set "$VMID" --ide2 "$STORAGE:cloudinit"
+        qm set "$VMID" --boot order=scsi0
+        qm set "$VMID" --agent enabled=1
+        qm template "$VMID"
+
+        echo "SUCCESS: Ubuntu 24.04 template 9500 created"
+      args:
+        executable: /bin/bash
+      register: template_result
+
+    - name: Show deployment result
+      ansible.builtin.debug:
+        var: template_result.stdout_lines

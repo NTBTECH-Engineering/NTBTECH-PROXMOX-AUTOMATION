@@ -1,0 +1,137 @@
+
+---
+- name: Deploy DEMO-WINDOWS using Proxmox REST API
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars:
+    api_url: "{{ lookup('env', 'PROXMOX_API_URL') }}"
+    api_user: "{{ lookup('env', 'PROXMOX_API_USER') }}"
+    api_token_id: "{{ lookup('env', 'PROXMOX_API_TOKEN_ID') }}"
+    api_token_secret: "{{ lookup('env', 'PROXMOX_API_TOKEN_SECRET') }}"
+
+    api_auth: "PVEAPIToken={{ api_user }}!{{ api_token_id }}={{ api_token_secret }}"
+    ca_file: "{{ lookup('env', 'PROXMOX_CA_PATH') }}"
+
+    vm_id: 410
+    vm_name: DEMO-WINDOWS
+    vm_node: node-a
+    vm_storage: demo-zfs-a
+    vm_memory: 16384
+    vm_cores: 4
+    vm_disk_size: 200
+    vm_bridge: vmbr10
+
+    windows_iso: "demo-shared-storage:iso/Windows11_Client_x64_en-us_26300_9457.iso"
+    virtio_iso: "demo-shared-storage:iso/virtio-win-0.1.302.iso"
+
+  module_defaults:
+    ansible.builtin.uri:
+      validate_certs: true
+      ca_path: "{{ ca_file }}"
+      follow_redirects: none
+      timeout: 30
+      headers:
+        Authorization: "{{ api_auth }}"
+
+  tasks:
+
+    - name: Verify API credential injection
+      ansible.builtin.assert:
+        that:
+          - api_url | length > 0
+          - api_user | length > 0
+          - api_token_id | length > 0
+          - api_token_secret | length > 0
+      no_log: true
+
+    - name: Check existing cluster VM ID
+      ansible.builtin.uri:
+        url: "{{ api_url }}/api2/json/cluster/nextid?vmid={{ vm_id }}"
+        method: GET
+        status_code: 200
+      register: vm_id_check
+      no_log: true
+
+    - name: Confirm VM ID is available
+      ansible.builtin.assert:
+        that:
+          - vm_id_check.json.data | int == vm_id | int
+        success_msg: "VM ID 410 is available."
+
+    - name: Create DEMO-WINDOWS virtual machine
+      ansible.builtin.uri:
+        url: "{{ api_url }}/api2/json/nodes/{{ vm_node }}/qemu"
+        method: POST
+        body_format: form-urlencoded
+        status_code: 200
+        body:
+          vmid: "{{ vm_id }}"
+          name: "{{ vm_name }}"
+          ostype: win11
+          machine: q35
+          bios: ovmf
+          cpu: host
+          sockets: 1
+          cores: "{{ vm_cores }}"
+          memory: "{{ vm_memory }}"
+          balloon: 0
+          scsihw: virtio-scsi-single
+          scsi0: "{{ vm_storage }}:{{ vm_disk_size }},discard=on,iothread=1,ssd=1"
+          efidisk0: "{{ vm_storage }}:1,efitype=4m,pre-enrolled-keys=1"
+          tpmstate0: "{{ vm_storage }}:1,version=v2.0"
+          net0: "virtio,bridge={{ vm_bridge }},firewall=1"
+          ide2: "{{ windows_iso }},media=cdrom"
+          ide0: "{{ virtio_iso }},media=cdrom"
+          agent: "enabled=1"
+          boot: "order=ide2;scsi0;net0"
+          onboot: 0
+          start: 0
+          description: "NTBTECH Windows 11 DevSecOps Workstation - Managed by AWX"
+      register: vm_create
+      no_log: true
+      changed_when: vm_create.status == 200
+      failed_when: false
+
+    - name: Display VM creation HTTP status
+      ansible.builtin.debug:
+        msg: "Proxmox API HTTP status: {{ vm_create.status | default(-1) }}"
+
+    - name: Confirm VM creation request accepted
+      ansible.builtin.assert:
+        that:
+          - vm_create.status | default(0) == 200
+          - vm_create.json.data is defined
+        fail_msg: "Proxmox rejected the VM creation request."
+
+    - name: Wait for Proxmox VM creation task
+      ansible.builtin.uri:
+        url: "{{ api_url }}/api2/json/nodes/{{ vm_node }}/tasks/{{ vm_create.json.data | urlencode }}/status"
+        method: GET
+        status_code: 200
+      register: task_status
+      until: task_status.json.data.status == "stopped"
+      retries: 60
+      delay: 5
+      no_log: true
+
+    - name: Confirm VM creation completed successfully
+      ansible.builtin.assert:
+        that:
+          - task_status.json.data.exitstatus == "OK"
+        success_msg: "DEMO-WINDOWS successfully created."
+        fail_msg: "Proxmox VM creation task failed."
+
+    - name: Retrieve DEMO-WINDOWS configuration
+      ansible.builtin.uri:
+        url: "{{ api_url }}/api2/json/nodes/{{ vm_node }}/qemu/{{ vm_id }}/config"
+        method: GET
+        status_code: 200
+      register: vm_config
+      no_log: true
+
+    - name: Display DEMO-WINDOWS configuration
+      ansible.builtin.debug:
+        var: vm_config.json.data

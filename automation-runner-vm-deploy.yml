@@ -1,0 +1,100 @@
+---
+- name: Deploy DEMO-RUNNER on Proxmox NODE-B
+  hosts: NODE-B
+  gather_facts: false
+  become: true
+
+  vars:
+    vm_id: 420
+    vm_name: DEMO-RUNNER
+    vm_storage: demo-zfs-b
+    vm_iso: demo-shared-storage:iso/rhel-10.0-x86_64-boot.iso
+    vm_memory: 8192
+    vm_cores: 4
+    vm_disk: 80
+    vm_bridge: vmbr10
+
+  tasks:
+    - name: Verify VM ID is available
+      ansible.builtin.command:
+        argv:
+          - pvesh
+          - get
+          - /cluster/nextid
+          - --vmid
+          - "{{ vm_id }}"
+      changed_when: false
+
+    - name: Verify installation ISO exists
+      ansible.builtin.command:
+        argv:
+          - pvesm
+          - path
+          - "{{ vm_iso }}"
+      register: iso_path
+      changed_when: false
+
+    - name: Check ISO file
+      ansible.builtin.stat:
+        path: "{{ iso_path.stdout }}"
+      register: iso_file
+
+    - name: Confirm ISO availability
+      ansible.builtin.assert:
+        that:
+          - iso_file.stat.exists
+
+    - name: Create DEMO-RUNNER virtual machine
+      ansible.builtin.command:
+        cmd: >-
+          qm create {{ vm_id }}
+          --name {{ vm_name }}
+          --memory {{ vm_memory }}
+          --balloon 0
+          --cores {{ vm_cores }}
+          --sockets 1
+          --cpu host
+          --machine q35
+          --bios ovmf
+          --ostype l26
+          --scsihw virtio-scsi-single
+          --net0 virtio,bridge={{ vm_bridge }},firewall=1
+          --agent enabled=1
+          --onboot 1
+
+    - name: Configure EFI disk
+      ansible.builtin.command:
+        cmd: >-
+          qm set {{ vm_id }}
+          --efidisk0 {{ vm_storage }}:0,efitype=4m,pre-enrolled-keys=1
+
+    - name: Configure operating system disk
+      ansible.builtin.command:
+        cmd: >-
+          qm set {{ vm_id }}
+          --scsi0 {{ vm_storage }}:{{ vm_disk }},discard=on,iothread=1
+
+    - name: Attach RHEL installation ISO
+      ansible.builtin.command:
+        cmd: >-
+          qm set {{ vm_id }}
+          --ide2 {{ vm_iso }},media=cdrom
+
+    - name: Configure boot order
+      ansible.builtin.command:
+        argv:
+          - qm
+          - set
+          - "{{ vm_id }}"
+          - --boot
+          - "order=ide2;scsi0;net0"
+
+    - name: Display final VM configuration
+      ansible.builtin.command:
+        cmd: "qm config {{ vm_id }}"
+      register: vm_config
+      changed_when: false
+
+    - name: Display deployment results
+      ansible.builtin.debug:
+        var: vm_config.stdout_lines

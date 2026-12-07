@@ -1,0 +1,32 @@
+trigger: none
+pr: none
+
+pool:
+  name: DEMO-LINUX-AUTOMATION
+  demands:
+    - Agent.Name -equals DEMO-RUNNER
+
+jobs:
+  - job: DevSecOpsSecurityScan
+    displayName: NTBTECH DevSecOps Security Scan
+    timeoutInMinutes: 30
+
+    steps:
+      - checkout: self
+        clean: true
+        fetchDepth: 0
+        persistCredentials: false
+
+      - bash: |
+          set -euo pipefail
+
+          echo "===== NTBTECH DEVSECOPS ====="
+          echo "Execution host: $(hostname)"
+          echo "Execution account: $(whoami)"
+
+          bash scripts/ntb-devsecops-scan.sh
+
+          echo "===== NTBTECH BASELINE SECURITY SCAN COMPLETE ====="
+
+        displayName: Gitleaks, Checkov and Trivy Security Scan
+        workingDirectory: '$(Build.SourcesDirectory)'

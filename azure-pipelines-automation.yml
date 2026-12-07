@@ -1,0 +1,17 @@
+trigger: none
+pr: none
+
+pool:
+  name: DEMO-LINUX-AUTOMATION
+  demands:
+    - Agent.Name -equals DEMO-RUNNER
+
+steps:
+  - checkout: self
+    clean: true
+    persistCredentials: false
+
+  - bash: |
+      bash scripts/validate-automation.sh
+    displayName: Packer Python and PowerShell Validation
+    workingDirectory: '$(Build.SourcesDirectory)'

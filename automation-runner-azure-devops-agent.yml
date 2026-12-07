@@ -1,0 +1,196 @@
+---
+- name: Deploy Azure DevOps Agent on DEMO-RUNNER
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    ado_agent_user: azdevops-agent
+    ado_agent_group: azdevops-agent
+    ado_agent_home: /home/azdevops-agent
+    ado_agent_dir: /opt/azure-devops/agent
+    ado_agent_name: DEMO-RUNNER
+    ado_agent_pool: DEMO-LINUX-AUTOMATION
+    ado_org_url: https://dev.azure.com/example-organization
+    ado_agent_version: "5.282.0"
+
+    ado_agent_archive: >-
+      /var/tmp/vsts-agent-linux-x64-{{ ado_agent_version }}.tar.gz
+
+    ado_tenant_id: >-
+      {{ lookup('env', 'NTB_AZDEVOPS_TENANT_ID') }}
+
+    ado_client_id: >-
+      {{ lookup('env', 'NTB_AZDEVOPS_CLIENT_ID') }}
+
+    ado_client_secret: >-
+      {{ lookup('env', 'NTB_AZDEVOPS_CLIENT_SECRET') }}
+
+  tasks:
+
+    - name: Verify deployment target
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname | lower == 'demo-runner'
+          - ansible_os_family == 'RedHat'
+          - ansible_architecture == 'x86_64'
+        fail_msg: "Incorrect deployment target."
+
+    - name: Install required Linux dependencies
+      ansible.builtin.dnf:
+        name:
+          - git
+          - curl
+          - tar
+          - gzip
+          - unzip
+          - libicu
+          - openssl-libs
+          - krb5-libs
+          - zlib
+          - libgcc
+          - libstdc++
+          - ca-certificates
+          - acl
+        state: present
+
+    - name: Create Azure DevOps agent group
+      ansible.builtin.group:
+        name: "{{ ado_agent_group }}"
+        state: present
+
+    - name: Create Azure DevOps service account
+      ansible.builtin.user:
+        name: "{{ ado_agent_user }}"
+        group: "{{ ado_agent_group }}"
+        home: "{{ ado_agent_home }}"
+        shell: /bin/bash
+        create_home: true
+        password_lock: true
+        state: present
+
+    - name: Create Azure DevOps agent directory
+      ansible.builtin.file:
+        path: "{{ ado_agent_dir }}"
+        state: directory
+        owner: "{{ ado_agent_user }}"
+        group: "{{ ado_agent_group }}"
+        mode: '0750'
+
+    - name: Check existing agent installation
+      ansible.builtin.stat:
+        path: "{{ ado_agent_dir }}/config.sh"
+      register: ado_installed
+
+    - name: Check existing agent registration
+      ansible.builtin.stat:
+        path: "{{ ado_agent_dir }}/.agent"
+      register: ado_registered
+
+    - name: Validate agent download URL
+      ansible.builtin.assert:
+        that:
+          - ado_agent_download_url is defined
+          - ado_agent_download_url | default('') is match('^https://download[.]agent[.]dev[.]azure[.]com/')
+        fail_msg: "Provide the official Azure DevOps agent download URL."
+      when: not ado_installed.stat.exists
+
+    - name: Download Azure DevOps agent
+      ansible.builtin.get_url:
+        url: "{{ ado_agent_download_url }}"
+        dest: "{{ ado_agent_archive }}"
+        mode: '0644'
+        timeout: 120
+        validate_certs: true
+      when: not ado_installed.stat.exists
+
+    - name: Extract Azure DevOps agent
+      ansible.builtin.unarchive:
+        src: "{{ ado_agent_archive }}"
+        dest: "{{ ado_agent_dir }}"
+        remote_src: true
+        owner: "{{ ado_agent_user }}"
+        group: "{{ ado_agent_group }}"
+      when: not ado_installed.stat.exists
+
+    - name: Validate Service Principal credentials
+      ansible.builtin.assert:
+        that:
+          - ado_tenant_id | length > 0
+          - ado_client_id | length > 0
+          - ado_client_secret | length > 0
+        fail_msg: "AWX Service Principal credentials missing."
+      no_log: true
+      when: not ado_registered.stat.exists
+
+    - name: Register Azure DevOps agent using Service Principal
+      become_user: "{{ ado_agent_user }}"
+      ansible.builtin.command:
+        argv:
+          - ./config.sh
+          - --unattended
+          - --url
+          - "{{ ado_org_url }}"
+          - --auth
+          - SP
+          - --pool
+          - "{{ ado_agent_pool }}"
+          - --agent
+          - "{{ ado_agent_name }}"
+          - --work
+          - _work
+          - --acceptTeeEula
+        chdir: "{{ ado_agent_dir }}"
+        creates: "{{ ado_agent_dir }}/.agent"
+      environment:
+        HOME: "{{ ado_agent_home }}"
+        PATH: /usr/local/bin:/usr/bin:/bin
+        VSTS_AGENT_INPUT_TENANTID: "{{ ado_tenant_id }}"
+        VSTS_AGENT_INPUT_CLIENTID: "{{ ado_client_id }}"
+        VSTS_AGENT_INPUT_CLIENTSECRET: "{{ ado_client_secret }}"
+        VSO_AGENT_IGNORE: VSTS_AGENT_INPUT_TENANTID,VSTS_AGENT_INPUT_CLIENTID,VSTS_AGENT_INPUT_CLIENTSECRET
+      no_log: true
+      when: not ado_registered.stat.exists
+
+    - name: Install Azure DevOps systemd service
+      ansible.builtin.command:
+        argv:
+          - ./svc.sh
+          - install
+          - "{{ ado_agent_user }}"
+        chdir: "{{ ado_agent_dir }}"
+        creates: "{{ ado_agent_dir }}/.service"
+
+    - name: Read Azure DevOps service name
+      ansible.builtin.command:
+        cmd: cat .service
+        chdir: "{{ ado_agent_dir }}"
+      register: ado_service
+      changed_when: false
+
+    - name: Enable and start Azure DevOps service
+      ansible.builtin.systemd:
+        name: "{{ ado_service.stdout | trim }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Verify Azure DevOps service
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - "{{ ado_service.stdout | trim }}"
+      register: ado_service_status
+      changed_when: false
+
+    - name: Display deployment results
+      ansible.builtin.debug:
+        msg:
+          - "NTBTECH Azure DevOps Agent deployed."
+          - "Server: {{ ansible_hostname }}"
+          - "Agent: {{ ado_agent_name }}"
+          - "Pool: {{ ado_agent_pool }}"
+          - "Account: {{ ado_agent_user }}"
+          - "Service: {{ ado_service_status.stdout }}"
+          - "Authentication: Microsoft Entra Service Principal"

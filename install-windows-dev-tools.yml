@@ -1,0 +1,39 @@
+
+---
+- name: Install NTBTECH Windows DevSecOps Tools
+  hosts: DEMO-WINDOWS
+  gather_facts: false
+
+  tasks:
+
+    - name: Verify Windows connectivity
+      ansible.windows.win_ping:
+
+    - name: Install core development tools
+      chocolatey.chocolatey.win_chocolatey:
+        name:
+          - terraform
+          - python
+          - powershell-core
+          - vscode
+          - git
+          - gh
+        state: present
+
+    - name: Install cloud management tools
+      chocolatey.chocolatey.win_chocolatey:
+        name:
+          - azure-cli
+          - awscli
+        state: present
+
+    - name: Install development utilities
+      chocolatey.chocolatey.win_chocolatey:
+        name:
+          - 7zip
+          - tflint
+        state: present
+
+    - name: Display completion message
+      ansible.builtin.debug:
+        msg: "NTBTECH development tools installed successfully."

@@ -1,0 +1,140 @@
+---
+- name: Deploy NTBTECH Floci AWS and Azure
+  hosts: demo_cloud
+  gather_facts: true
+  become: true
+
+  tasks:
+    - name: Install Docker and Compose
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - curl
+          - ca-certificates
+        state: present
+        update_cache: true
+
+    - name: Enable and start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Verify Docker socket exists
+      ansible.builtin.stat:
+        path: /var/run/docker.sock
+      register: docker_socket
+
+    - name: Require Docker socket
+      ansible.builtin.assert:
+        that:
+          - docker_socket.stat.exists
+          - docker_socket.stat.issock | default(false)
+        fail_msg: "Docker socket is missing"
+
+    - name: Create Floci directory
+      ansible.builtin.file:
+        path: /opt/ntbtech/floci
+        state: directory
+        mode: "0755"
+
+    - name: Write complete Docker Compose configuration
+      ansible.builtin.copy:
+        dest: /opt/ntbtech/floci/compose.yaml
+        mode: "0644"
+        content: |
+          services:
+            floci-aws:
+              image: floci/floci:latest
+              container_name: ntb-floci-aws
+              restart: unless-stopped
+              ports:
+                - "192.0.2.90:4566:4566"
+              volumes:
+                - /var/run/docker.sock:/var/run/docker.sock
+              environment:
+                FLOCI_RUN_AS_ROOT: "true"
+                FLOCI_SERVICES_DOCKER_NETWORK: ntb-floci-net
+                FLOCI_SERVICES_UI_PORT: "4500"
+                FLOCI_SERVICES_UI_ENDPOINT: "http://ntb-floci-aws:4566"
+              networks:
+                - floci-net
+
+            floci-azure:
+              image: floci/floci-az:latest
+              container_name: ntb-floci-azure
+              restart: unless-stopped
+              ports:
+                - "192.0.2.90:4577:4577"
+              volumes:
+                - /var/run/docker.sock:/var/run/docker.sock
+              environment:
+                FLOCI_AZ_SERVICES_DOCKER_NETWORK: ntb-floci-net
+                FLOCI_AZ_UI_PORT: "4501"
+                FLOCI_AZ_UI_ENDPOINT: "http://ntb-floci-azure:4577"
+              networks:
+                - floci-net
+
+          networks:
+            floci-net:
+              name: ntb-floci-net
+
+    - name: Validate Compose file
+      ansible.builtin.command:
+        cmd: docker compose config -q
+        chdir: /opt/ntbtech/floci
+      changed_when: false
+
+    - name: Recreate Floci containers
+      ansible.builtin.command:
+        cmd: docker compose up -d --force-recreate
+        chdir: /opt/ntbtech/floci
+      changed_when: true
+
+    - name: Verify Docker socket is mounted in both containers
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{% raw %}{{range .Mounts}}{{.Destination}} {{end}}{% endraw %}"
+          - "{{ item }}"
+      loop:
+        - ntb-floci-aws
+        - ntb-floci-azure
+      register: mount_checks
+      changed_when: false
+      failed_when: >-
+        mount_checks.rc != 0 or
+        '/var/run/docker.sock' not in mount_checks.stdout
+
+    - name: Wait for AWS and Azure to become healthy
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{% raw %}{{.State.Health.Status}}{% endraw %}"
+          - "{{ item }}"
+      loop:
+        - ntb-floci-aws
+        - ntb-floci-azure
+      register: health_checks
+      changed_when: false
+      until: >-
+        health_checks.rc == 0 and
+        health_checks.stdout == 'healthy'
+      retries: 24
+      delay: 5
+
+    - name: Display running containers
+      ansible.builtin.command:
+        cmd: docker compose ps
+        chdir: /opt/ntbtech/floci
+      register: floci_status
+      changed_when: false
+
+    - name: Show deployment status
+      ansible.builtin.debug:
+        var: floci_status.stdout_lines

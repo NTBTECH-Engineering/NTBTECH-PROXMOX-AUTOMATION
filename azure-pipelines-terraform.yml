@@ -1,0 +1,91 @@
+trigger: none
+pr: none
+
+pool:
+  name: DEMO-LINUX-AUTOMATION
+  demands:
+    - Agent.Name -equals DEMO-RUNNER
+
+variables:
+  PROXMOX_VE_ENDPOINT: 'https://node-a.example.com:8006/'
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: 'false'
+
+stages:
+
+  - stage: SecurityAndPlan
+    displayName: Security Validation and Terraform Plan
+
+    jobs:
+      - job: TerraformValidation
+        displayName: Secure Terraform Infrastructure Validation
+        timeoutInMinutes: 30
+
+        steps:
+          - checkout: self
+            clean: true
+            fetchDepth: 0
+            persistCredentials: false
+
+          - bash: |
+              set -euo pipefail
+              bash scripts/ntb-devsecops-scan.sh
+
+            displayName: Mandatory DevSecOps Security Gate
+            workingDirectory: '$(Build.SourcesDirectory)'
+
+          - bash: |
+              set +x
+              set -euo pipefail
+
+              echo "===== TERRAFORM VERSION ====="
+              terraform version
+
+              echo "===== AZURE REMOTE BACKEND ====="
+              terraform init -reconfigure -input=false -no-color
+
+              echo "===== TERRAFORM VALIDATION ====="
+              terraform validate -no-color
+
+              echo "===== PROXMOX TERRAFORM PLAN ====="
+              terraform plan -input=false -no-color -lock-timeout=60s
+
+              echo "NTBTECH SECURE TERRAFORM VALIDATION SUCCESSFUL"
+
+            displayName: Terraform Azure Backend and Proxmox Plan
+            condition: succeeded()
+            workingDirectory: '$(Build.SourcesDirectory)/terraform/proxmox-discovery'
+
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              PROXMOX_VE_API_TOKEN: $(PROXMOX_VE_API_TOKEN)
+              PROXMOX_VE_ENDPOINT: $(PROXMOX_VE_ENDPOINT)
+
+  - stage: DeploymentApproval
+    displayName: Manual Deployment Approval Test
+    dependsOn: SecurityAndPlan
+    condition: succeeded()
+
+    jobs:
+      - deployment: ProxmoxDeployment
+        displayName: NTBTECH Proxmox Deployment Approval
+        environment: DEMO-PROXMOX-DEPLOYMENT
+
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: none
+                - checkout: none
+
+                - bash: |
+                    set -euo pipefail
+
+                    echo "===== DEPLOYMENT APPROVED ====="
+                    echo "Execution host: $(hostname)"
+                    echo "NTBTECH APPROVAL GATE SUCCESSFUL"
+                    echo "SIMULATION ONLY - NO VMS DEPLOYED"
+
+                  displayName: Validate Deployment Approval

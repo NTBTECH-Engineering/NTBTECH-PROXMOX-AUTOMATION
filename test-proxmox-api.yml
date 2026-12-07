@@ -1,0 +1,72 @@
+
+---
+- name: NTBTECH Proxmox API Connectivity Test
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars:
+    api_url: "{{ lookup('env', 'PROXMOX_API_URL') }}"
+    api_user: "{{ lookup('env', 'PROXMOX_API_USER') }}"
+    api_token_id: "{{ lookup('env', 'PROXMOX_API_TOKEN_ID') }}"
+    api_token_secret: "{{ lookup('env', 'PROXMOX_API_TOKEN_SECRET') }}"
+
+  tasks:
+
+    - name: Verify AWX API credential injection
+      ansible.builtin.assert:
+        that:
+          - api_url | length > 0
+          - api_user | length > 0
+          - api_token_id | length > 0
+          - api_token_secret | length > 0
+      no_log: true
+
+    - name: Test Proxmox HTTPS certificate
+      ansible.builtin.uri:
+        url: "{{ api_url }}/api2/json/version"
+        method: GET
+        validate_certs: true
+        ca_path: "{{ lookup('env', 'PROXMOX_CA_PATH') }}"
+        follow_redirects: none
+        timeout: 15
+      register: tls_test
+      failed_when: false
+
+    - name: Display HTTPS test result
+      ansible.builtin.debug:
+        msg: "{{ tls_test.msg | default('HTTPS test completed') }}"
+
+    - name: Verify API token authentication and permissions
+      ansible.builtin.uri:
+        url: "{{ api_url }}/api2/json/access/permissions"
+        method: GET
+        headers:
+          Authorization: "PVEAPIToken={{ api_user }}!{{ api_token_id }}={{ api_token_secret }}"
+        validate_certs: true
+        ca_path: "{{ lookup('env', 'PROXMOX_CA_PATH') }}"
+        follow_redirects: none
+        return_content: true
+        status_code: 200
+        timeout: 30
+      register: api_result
+      failed_when: false
+      no_log: true
+
+    - name: Display API authentication status
+      ansible.builtin.debug:
+        msg:
+          - "HTTP status: {{ api_result.status | default('Unavailable') }}"
+          - "Result: {{ api_result.msg | default('Unknown') }}"
+
+    - name: Confirm successful API authentication
+      ansible.builtin.assert:
+        that:
+          - api_result.status | default(0) == 200
+        success_msg: "Proxmox API authentication successful."
+        fail_msg: "Proxmox API authentication or HTTPS validation failed."
+
+    - name: Display effective API permissions
+      ansible.builtin.debug:
+        var: api_result.json.data

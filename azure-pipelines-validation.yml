@@ -1,0 +1,67 @@
+trigger: none
+pr: none
+
+pool:
+  name: DEMO-LINUX-AUTOMATION
+  demands:
+    - Agent.Name -equals DEMO-RUNNER
+
+steps:
+
+  - checkout: self
+    clean: true
+    persistCredentials: false
+
+  - bash: |
+      set -e
+      echo "===== GITHUB REPOSITORY VALIDATION ====="
+      hostname -f
+      whoami
+      pwd
+      git rev-parse --is-inside-work-tree
+      git rev-parse --short HEAD
+      git log -1 --oneline
+      ls -la
+    displayName: Validate GitHub Repository Checkout
+    
+  - bash: |
+      set -e
+      hostname -f
+      whoami
+      cat /etc/redhat-release
+      test "$(hostname -s | tr A-Z a-z)" = "demo-runner"
+      test "$(whoami)" = "azdevops-agent"
+    displayName: Validate Execution Node
+
+  - bash: |
+      set -e
+      nproc
+      free -h
+      df -h /
+    displayName: Validate System Resources
+
+  - bash: |
+      set -e
+      terraform version
+      packer version
+      ansible --version
+    displayName: Validate Infrastructure Tools
+
+  - bash: |
+      set -e
+      python3 --version
+      pwsh --version
+      git --version
+      gh --version
+      java -version
+    displayName: Validate Development Tools
+
+  - bash: |
+      set -e
+      aws --version
+      az version
+    displayName: Validate Cloud Tools
+
+  - bash: |
+      echo "DEMO-RUNNER CI/CD VALIDATION SUCCESSFUL"
+    displayName: Final Validation

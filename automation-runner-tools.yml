@@ -1,0 +1,146 @@
+
+---
+- name: Complete DEMO-RUNNER Automation Tools Deployment
+  hosts: DEMO-RUNNER
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+
+  vars:
+    automation_root: /opt/ntbtech
+
+    automation_packages:
+      - terraform
+      - packer
+      - powershell
+      - azure-cli
+      - gh
+      - python3-pip
+      - python3-devel
+      - ansible-core
+      - git
+      - podman
+      - buildah
+      - skopeo
+
+    automation_directories:
+      - terraform
+      - packer
+      - python
+      - powershell
+      - ansible
+      - scripts
+      - logs
+      - workspaces
+      - venvs
+
+    validation_commands:
+      - terraform version
+      - packer version
+      - pwsh --version
+      - az version
+      - gh --version
+      - python3 --version
+      - python3 -m pip --version
+      - ansible --version
+      - git --version
+      - podman --version
+      - buildah --version
+      - skopeo --version
+
+  tasks:
+
+    - name: Validate deployment target
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'DEMO-RUNNER'
+          - ansible_facts['distribution'] == 'RedHat'
+          - ansible_facts['distribution_major_version'] == '10'
+          - ansible_facts['architecture'] == 'x86_64'
+
+    - name: Refresh repository metadata
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - "300"
+          - dnf
+          - "-y"
+          - "--setopt=timeout=30"
+          - "--setopt=retries=3"
+          - makecache
+          - "--refresh"
+      changed_when: false
+
+    - name: Install enterprise automation packages
+      ansible.builtin.dnf:
+        name: "{{ automation_packages }}"
+        state: present
+        disable_gpg_check: false
+        lock_timeout: 60
+
+    - name: Create automation root directory
+      ansible.builtin.file:
+        path: "{{ automation_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create automation directories
+      ansible.builtin.file:
+        path: "{{ automation_root }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ automation_directories }}"
+
+    - name: Create Python virtual environment
+      ansible.builtin.command:
+        cmd: python3 -m venv /opt/ntbtech/venvs/automation
+        creates: /opt/ntbtech/venvs/automation/bin/python
+
+    - name: Validate installed automation tools
+      ansible.builtin.command:
+        cmd: "timeout 60 {{ item }}"
+      loop: "{{ validation_commands }}"
+      register: tool_versions
+      changed_when: false
+
+    - name: Display installed software versions
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines + item.stderr_lines }}"
+      loop: "{{ tool_versions.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Verify Python virtual environment
+      ansible.builtin.command:
+        cmd: /opt/ntbtech/venvs/automation/bin/python --version
+      changed_when: false
+
+    - name: Verify package database
+      ansible.builtin.command:
+        cmd: timeout 120 dnf check
+      changed_when: false
+
+    - name: Confirm SELinux remains enforcing
+      ansible.builtin.command:
+        cmd: getenforce
+      register: selinux_status
+      changed_when: false
+      failed_when: selinux_status.stdout != 'Enforcing'
+
+    - name: Confirm firewall remains active
+      ansible.builtin.command:
+        cmd: systemctl is-active firewalld
+      changed_when: false
+
+    - name: Confirm deployment completion
+      ansible.builtin.debug:
+        msg:
+          - DEMO-RUNNER automation packages installed successfully
+          - Automation tools validated
+          - Python virtual environment configured
+          - Security services remain enabled
+          - AWS CLI v2 installation remains pending

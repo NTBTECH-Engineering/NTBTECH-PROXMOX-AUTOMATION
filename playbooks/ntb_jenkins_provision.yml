@@ -1,0 +1,142 @@
+
+---
+- name: Provision DEMO-JENKINS on Proxmox NODE-B
+  hosts: NODE-B
+  gather_facts: false
+  become: false
+
+  vars:
+    jenkins_vmid: 440
+    ubuntu_template_id: 9501
+    jenkins_name: DEMO-JENKINS
+    jenkins_storage: demo-zfs-b
+
+  tasks:
+    - name: Read all cluster VM IDs
+      ansible.builtin.command:
+        argv:
+          - pvesh
+          - get
+          - /cluster/resources
+          - --type
+          - vm
+          - --output-format
+          - json
+      register: cluster_vms
+      changed_when: false
+
+    - name: Ensure Jenkins VM 440 does not already exist
+      ansible.builtin.assert:
+        that:
+          - >-
+            jenkins_vmid | int not in
+            (cluster_vms.stdout | from_json |
+             map(attribute='vmid') | map('int') | list)
+        fail_msg: "VM 440 already exists. No changes made."
+
+    - name: Check Ubuntu template 9501
+      ansible.builtin.command:
+        argv:
+          - qm
+          - config
+          - "9501"
+      register: ubuntu_template
+      changed_when: false
+
+    - name: Verify source is Ubuntu template 9501
+      ansible.builtin.assert:
+        that:
+          - "'template: 1' in ubuntu_template.stdout"
+        fail_msg: "VM 9501 is not a valid Proxmox template."
+
+    - name: Verify NODE-B ZFS storage is active
+      ansible.builtin.command:
+        argv:
+          - pvesm
+          - status
+      register: storage_status
+      changed_when: false
+
+    - name: Require Jenkins storage
+      ansible.builtin.assert:
+        that:
+          - >-
+            storage_status.stdout_lines |
+            select('match', '^demo-zfs-b\s+zfspool\s+active\s+') |
+            list | length > 0
+        fail_msg: "NODE-B ZFS storage is unavailable."
+
+    - name: Clone Ubuntu template into DEMO-JENKINS
+      ansible.builtin.command:
+        argv:
+          - qm
+          - clone
+          - "9501"
+          - "440"
+          - --name
+          - DEMO-JENKINS
+          - --full
+          - "1"
+          - --storage
+          - demo-zfs-b
+
+    - name: Configure Jenkins CPU memory networking and Cloud-init
+      ansible.builtin.command:
+        argv:
+          - qm
+          - set
+          - "440"
+          - --sockets
+          - "1"
+          - --cores
+          - "4"
+          - --cpu
+          - host
+          - --memory
+          - "8192"
+          - --balloon
+          - "0"
+          - --net0
+          - virtio,bridge=vmbr10
+          - --ciuser
+          - ubuntu
+          - --ipconfig0
+          - ip=dhcp
+          - --agent
+          - enabled=1
+
+    - name: Expand Jenkins disk to 100 GiB
+      ansible.builtin.command:
+        argv:
+          - qm
+          - resize
+          - "440"
+          - scsi0
+          - 100G
+
+    - name: Regenerate Jenkins Cloud-init image
+      ansible.builtin.command:
+        argv:
+          - qm
+          - cloudinit
+          - update
+          - "440"
+
+    - name: Read Jenkins VM configuration
+      ansible.builtin.command:
+        argv:
+          - qm
+          - config
+          - "440"
+      register: jenkins_config
+      changed_when: false
+
+    - name: Display Jenkins configuration
+      ansible.builtin.debug:
+        var: jenkins_config.stdout_lines
+
+    - name: Confirm Jenkins VM was provisioned
+      ansible.builtin.debug:
+        msg: >-
+          DEMO-JENKINS VM 440 created on NODE-B.
+          Configure Cloud-init SSH and DNS before first boot.

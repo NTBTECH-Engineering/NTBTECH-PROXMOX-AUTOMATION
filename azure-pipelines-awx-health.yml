@@ -1,0 +1,73 @@
+trigger: none
+pr: none
+
+pool:
+  name: DEMO-LINUX-AUTOMATION
+  demands:
+    - Agent.Name -equals DEMO-RUNNER
+
+variables:
+  AWX_URL: 'https://ansible.example.com'
+  AWX_TEMPLATE_ID: '42'
+
+jobs:
+  - job: AWXHealthCheck
+    displayName: AWX Proxmox Health Check
+    timeoutInMinutes: 15
+
+    steps:
+      - checkout: none
+
+      - bash: |
+          set +x
+          set -euo pipefail
+
+          echo "Execution server: $(hostname -f)"
+          echo "Execution account: $(whoami)"
+          echo "Launching DEMO-PVE-HEALTH"
+
+          JOB_ID=$(curl -fsS \
+            --connect-timeout 15 \
+            --max-time 60 \
+            -X POST \
+            -H "Authorization: Bearer $AWX_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}' \
+            "$AWX_URL/api/v2/job_templates/$AWX_TEMPLATE_ID/launch/" |
+            python3 -c 'import sys,json; print(int(json.load(sys.stdin)["job"]))')
+
+          echo "AWX Job ID: $JOB_ID"
+
+          for attempt in $(seq 1 120); do
+
+            STATUS=$(curl -fsS \
+              --connect-timeout 15 \
+              --max-time 30 \
+              -H "Authorization: Bearer $AWX_TOKEN" \
+              "$AWX_URL/api/v2/jobs/$JOB_ID/" |
+              python3 -c 'import sys,json; print(json.load(sys.stdin)["status"])')
+
+            echo "AWX Job $JOB_ID: $STATUS"
+
+            case "$STATUS" in
+              successful)
+                echo "NTBTECH PROXMOX HEALTH CHECK SUCCESSFUL"
+                exit 0
+                ;;
+              failed|error|canceled)
+                exit 1
+                ;;
+            esac
+
+            sleep 5
+          done
+
+          echo "AWX job monitoring timed out."
+          exit 1
+
+        displayName: Launch and Monitor AWX Health Check
+
+        env:
+          AWX_TOKEN: $(AWX_TOKEN)
+          AWX_URL: $(AWX_URL)
+          AWX_TEMPLATE_ID: $(AWX_TEMPLATE_ID)

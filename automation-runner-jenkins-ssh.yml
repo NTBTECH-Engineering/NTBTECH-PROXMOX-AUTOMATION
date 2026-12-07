@@ -1,0 +1,62 @@
+---
+- name: Configure Jenkins SSH Authentication on DEMO-RUNNER
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    jenkins_agent_user: jenkins-agent
+    jenkins_agent_group: jenkins-agent
+    jenkins_agent_home: /home/jenkins-agent
+
+  tasks:
+
+    - name: Verify target server
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname | lower == 'demo-runner'
+          - ansible_os_family == 'RedHat'
+        fail_msg: "Incorrect deployment target."
+
+    - name: Validate Jenkins public key
+      ansible.builtin.assert:
+        that:
+          - jenkins_public_key is defined
+          - jenkins_public_key | default('') is match('^ssh-ed25519 ')
+        fail_msg: "A valid Jenkins public key is required."
+
+    - name: Create Jenkins SSH directory
+      ansible.builtin.file:
+        path: "{{ jenkins_agent_home }}/.ssh"
+        state: directory
+        owner: "{{ jenkins_agent_user }}"
+        group: "{{ jenkins_agent_group }}"
+        mode: '0700'
+
+    - name: Install Jenkins public key
+      ansible.builtin.lineinfile:
+        path: "{{ jenkins_agent_home }}/.ssh/authorized_keys"
+        line: "{{ jenkins_public_key | trim }}"
+        create: true
+        state: present
+        owner: "{{ jenkins_agent_user }}"
+        group: "{{ jenkins_agent_group }}"
+        mode: '0600'
+
+    - name: Restore SELinux SSH file contexts
+      ansible.builtin.command:
+        cmd: "restorecon -RF {{ jenkins_agent_home }}/.ssh"
+      changed_when: false
+
+    - name: Verify authorized keys file
+      ansible.builtin.stat:
+        path: "{{ jenkins_agent_home }}/.ssh/authorized_keys"
+      register: authorized_keys_result
+
+    - name: Display deployment results
+      ansible.builtin.debug:
+        msg:
+          - "Jenkins public key deployment completed."
+          - "Target: {{ ansible_hostname }}"
+          - "Account: {{ jenkins_agent_user }}"
+          - "Authorized keys exists: {{ authorized_keys_result.stat.exists }}"

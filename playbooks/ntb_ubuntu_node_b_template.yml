@@ -1,0 +1,201 @@
+
+---
+- name: Build Ubuntu 24.04 Cloud Template 9501 on NODE-B
+  hosts: NODE-B
+  gather_facts: false
+  become: false
+
+  vars:
+    template_id: 9501
+    template_name: ubuntu-2404-cloud-template-node-b
+    storage_name: demo-zfs-b
+    image_dir: /var/lib/vz/template/cache
+    image_name: noble-server-cloudimg-amd64.img
+    image_url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+    checksum_url: https://cloud-images.ubuntu.com/noble/current/SHA256SUMS
+
+  tasks:
+    - name: Read all Proxmox cluster VM IDs
+      ansible.builtin.command:
+        argv:
+          - pvesh
+          - get
+          - /cluster/resources
+          - --type
+          - vm
+          - --output-format
+          - json
+      register: cluster_vms
+      changed_when: false
+
+    - name: Ensure template 9501 does not already exist
+      ansible.builtin.assert:
+        that:
+          - >-
+            template_id | int not in
+            (cluster_vms.stdout | from_json |
+             map(attribute='vmid') | map('int') | list)
+        fail_msg: "VM 9501 already exists in the cluster. Stopping safely."
+
+    - name: Check NODE-B ZFS storage availability
+      ansible.builtin.command:
+        argv:
+          - pvesm
+          - status
+      register: storage_status
+      changed_when: false
+
+    - name: Verify NODE-B storage is active
+      ansible.builtin.assert:
+        that:
+          - >-
+            storage_status.stdout_lines |
+            select('match', '^' ~ storage_name ~ '\s+zfspool\s+active\s+') |
+            list | length > 0
+        fail_msg: "demo-zfs-b is not active on NODE-B."
+
+    - name: Verify LAN bridge exists
+      ansible.builtin.command:
+        argv:
+          - ip
+          - link
+          - show
+          - vmbr10
+      changed_when: false
+
+    - name: Create cloud image download directory
+      ansible.builtin.file:
+        path: "{{ image_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Download Ubuntu 24.04 cloud image
+      ansible.builtin.get_url:
+        url: "{{ image_url }}"
+        dest: "{{ image_dir }}/{{ image_name }}"
+        mode: "0644"
+        force: true
+
+    - name: Download Ubuntu SHA256 checksums
+      ansible.builtin.get_url:
+        url: "{{ checksum_url }}"
+        dest: "{{ image_dir }}/SHA256SUMS"
+        mode: "0644"
+        force: true
+
+    - name: Verify Ubuntu image SHA256 checksum
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cd "{{ image_dir }}"
+        grep -E ' [*]?{{ image_name }}$' SHA256SUMS \
+          | tee /tmp/ntb-ubuntu-9501.sha256 \
+          | sha256sum -c -
+        test -s /tmp/ntb-ubuntu-9501.sha256
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Create Ubuntu VM 9501
+      ansible.builtin.command:
+        argv:
+          - qm
+          - create
+          - "9501"
+          - --name
+          - ubuntu-2404-cloud-template-node-b
+          - --memory
+          - "2048"
+          - --cores
+          - "2"
+          - --cpu
+          - host
+          - --ostype
+          - l26
+          - --scsihw
+          - virtio-scsi-pci
+          - --net0
+          - virtio,bridge=vmbr10
+          - --serial0
+          - socket
+          - --vga
+          - serial0
+
+    - name: Import Ubuntu cloud disk into NODE-B ZFS
+      ansible.builtin.command:
+        argv:
+          - qm
+          - importdisk
+          - "9501"
+          - "{{ image_dir }}/{{ image_name }}"
+          - "{{ storage_name }}"
+
+    - name: Read imported disk configuration
+      ansible.builtin.command:
+        argv:
+          - qm
+          - config
+          - "9501"
+      register: imported_config
+      changed_when: false
+
+    - name: Extract imported disk volume
+      ansible.builtin.set_fact:
+        ubuntu_disk: >-
+          {{ imported_config.stdout |
+             regex_search('(?m)^unused0:\s*(\S+)', '\1') |
+             first | default('', true) }}
+
+    - name: Require imported disk
+      ansible.builtin.assert:
+        that:
+          - ubuntu_disk | length > 0
+        fail_msg: "Could not identify the imported Ubuntu disk."
+
+    - name: Attach Ubuntu boot disk
+      ansible.builtin.command:
+        argv:
+          - qm
+          - set
+          - "9501"
+          - --scsi0
+          - "{{ ubuntu_disk }}"
+
+    - name: Attach Cloud-init drive
+      ansible.builtin.command:
+        argv:
+          - qm
+          - set
+          - "9501"
+          - --ide2
+          - "demo-zfs-b:cloudinit"
+
+    - name: Configure boot and guest agent
+      ansible.builtin.command:
+        argv:
+          - qm
+          - set
+          - "9501"
+          - --boot
+          - order=scsi0
+          - --agent
+          - enabled=1
+
+    - name: Convert VM 9501 into Ubuntu template
+      ansible.builtin.command:
+        argv:
+          - qm
+          - template
+          - "9501"
+
+    - name: Display completed template configuration
+      ansible.builtin.command:
+        argv:
+          - qm
+          - config
+          - "9501"
+      register: template_config
+      changed_when: false
+
+    - name: Show template details
+      ansible.builtin.debug:
+        var: template_config.stdout_lines

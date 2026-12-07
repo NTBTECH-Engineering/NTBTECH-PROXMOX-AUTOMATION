@@ -1,0 +1,23 @@
+---
+- name: NTBTECH - Back up DEMO-AWX VM 430 to Synology
+  hosts: NODE-B
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: Run authorized backup of VM 430
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -n
+          - /usr/local/sbin/ntb-awx-backup-430
+      register: backup_result
+      changed_when: backup_result.rc == 0
+
+    - name: Show backup completion
+      ansible.builtin.debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "VM: 430 (DEMO-AWX)"
+          - "Destination: demo-backup-storage"
+          - "Result: {{ backup_result.stdout_lines | default([]) | last | default('Backup command completed') }}"

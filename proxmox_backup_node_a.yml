@@ -1,0 +1,21 @@
+---
+- name: NTBTECH - Back up NODE-A virtual machines to Synology
+  hosts: NODE-A
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Execute authorized NODE-A VM backup script
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -n
+          - /usr/local/sbin/ntb-awx-backup-node-a
+      register: backup_result
+      changed_when: backup_result.rc == 0
+
+    - name: Display NODE-A backup results
+      ansible.builtin.debug:
+        msg:
+          - "Proxmox node: {{ inventory_hostname }}"
+          - "Backup script completed successfully."
+          - "{{ backup_result.stdout_lines | default([]) | join(' | ') }}"

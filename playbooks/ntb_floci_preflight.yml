@@ -1,0 +1,44 @@
+
+---
+- name: NTBTECH Floci Proxmox Preflight
+  hosts: all
+  gather_facts: false
+  become: true
+
+  tasks:
+    - name: Check VM ID 450
+      ansible.builtin.command: qm status 450
+      register: vm_check
+      changed_when: false
+      failed_when: false
+
+    - name: Display VM ID status
+      ansible.builtin.debug:
+        msg: "{{ 'VM 450 already exists - STOP' if vm_check.rc == 0 else 'VM 450 not found; check full VM list before proceeding' }}"
+
+    - name: List all Proxmox VMs
+      ansible.builtin.command: qm list
+      register: vm_list
+      changed_when: false
+
+    - name: Display VMs and templates
+      ansible.builtin.debug:
+        var: vm_list.stdout_lines
+
+    - name: List Proxmox storage
+      ansible.builtin.command: pvesm status
+      register: storage
+      changed_when: false
+
+    - name: Display storage
+      ansible.builtin.debug:
+        var: storage.stdout_lines
+
+    - name: Check network bridges
+      ansible.builtin.command: ip -br link show type bridge
+      register: bridges
+      changed_when: false
+
+    - name: Display network bridges
+      ansible.builtin.debug:
+        var: bridges.stdout_lines

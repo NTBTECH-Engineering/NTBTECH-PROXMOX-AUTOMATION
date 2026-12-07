@@ -1,0 +1,32 @@
+---
+- name: NTBTECH Proxmox node health check
+  hosts: PROXMOX
+  gather_facts: true
+  become: false
+
+  tasks:
+    - name: Read node uptime and load
+      ansible.builtin.command: uptime
+      register: ntb_uptime
+      changed_when: false
+
+    - name: Read root filesystem usage
+      ansible.builtin.command: df -h /
+      register: ntb_disk
+      changed_when: false
+
+    - name: Read available memory
+      ansible.builtin.command: free -m
+      register: ntb_memory
+      changed_when: false
+
+    - name: Display NTBTECH Proxmox health report
+      ansible.builtin.debug:
+        msg:
+          - "Node: {{ inventory_hostname }}"
+          - "OS: {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          - "Logical CPUs: {{ ansible_facts.processor_vcpus }}"
+          - "Total RAM (MB): {{ ansible_facts.memtotal_mb }}"
+          - "Uptime/load: {{ ntb_uptime.stdout }}"
+          - "Root disk: {{ ntb_disk.stdout_lines | join(' | ') }}"
+          - "Memory: {{ ntb_memory.stdout_lines | join(' | ') }}"
